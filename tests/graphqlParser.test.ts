@@ -75,4 +75,112 @@ describe("Layer 1 Passive GraphQL Parser", () => {
     expect(t.hasExternalLink).toBe(false);
     expect(t.viewsCount).toBe(152525);
   });
+
+  it("detects self-quote, video duration_millis, and language from GraphQL payloads", () => {
+    const selfQuotePayload = {
+      data: {
+        tweet: {
+          rest_id: "9001",
+          core: {
+            user_results: {
+              result: {
+                is_blue_verified: true,
+                legacy: {
+                  screen_name: "qixioxio213",
+                  name: "Thirteen",
+                  followers_count: 15000,
+                  statuses_count: 4200,
+                },
+              },
+            },
+          },
+          legacy: {
+            full_text: "Cat clip",
+            lang: "zh",
+            extended_entities: {
+              media: [
+                {
+                  type: "video",
+                  video_info: { duration_millis: 3000 },
+                },
+              ],
+            },
+            entities: { urls: [] },
+          },
+          quoted_status_result: {
+            result: {
+              core: {
+                user_results: {
+                  result: {
+                    legacy: { screen_name: "qixioxio213" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const tweets = extractTweetsFromGraphQL(selfQuotePayload);
+    expect(tweets).toHaveLength(1);
+    expect(tweets[0].isSelfQuote).toBe(true);
+    expect(tweets[0].videoDurationMs).toBe(3000);
+    expect(tweets[0].lang).toBe("zh");
+  });
+
+  it("extracts official X AutomatedLabel, Parody label, and Business verified_type", () => {
+    const labelsPayload = {
+      data: {
+        items: [
+          {
+            rest_id: "9101",
+            core: {
+              user_results: {
+                result: {
+                  is_blue_verified: false,
+                  affiliates_highlighted_label: {
+                    label: { userLabelType: "AutomatedLabel", description: "Automated by @owner" },
+                  },
+                  parody_commentary_fan_label: "Parody",
+                  legacy: {
+                    screen_name: "hourly_bot",
+                    name: "Hourly Bot",
+                    followers_count: 1200,
+                    statuses_count: 8000,
+                  },
+                },
+              },
+            },
+            legacy: { full_text: "Automated alert", entities: { urls: [] } },
+          },
+          {
+            rest_id: "9102",
+            core: {
+              user_results: {
+                result: {
+                  is_blue_verified: true,
+                  legacy: {
+                    screen_name: "official_org",
+                    name: "Official Org",
+                    verified_type: "Business",
+                    followers_count: 15000,
+                    statuses_count: 1200,
+                  },
+                },
+              },
+            },
+            legacy: { full_text: "Product launch!", entities: { urls: [] } },
+          },
+        ],
+      },
+    };
+
+    const tweets = extractTweetsFromGraphQL(labelsPayload);
+    expect(tweets).toHaveLength(2);
+    expect(tweets[0].author.isAutomatedLabel).toBe(true);
+    expect(tweets[0].author.isParodyLabel).toBe(true);
+    expect(tweets[1].author.verifiedType).toBe("business");
+    expect(tweets[1].author.isAutomatedLabel).toBe(false);
+  });
 });

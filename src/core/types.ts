@@ -6,10 +6,15 @@ export type HandleOverride = "human" | "farm";
 
 export type FilterVerdict = "clean" | "gray_zone" | "slop";
 
+export type VerifiedBadgeType = "none" | "blue" | "business" | "government";
+
 export interface AuthorMetadata {
   handle: string; // normalized lowercase without '@'
   displayName: string;
   isBlueVerified: boolean;
+  verifiedType?: VerifiedBadgeType;
+  isAutomatedLabel?: boolean;
+  isParodyLabel?: boolean;
   isFollowing: boolean;
   followersCount: number | null;
   followingCount: number | null;
@@ -27,6 +32,10 @@ export interface TweetSignal {
   hasExternalLink: boolean;
   isReply: boolean;
   isRetweet: boolean;
+  isSelfQuote?: boolean;
+  lang?: string | null;
+  isAutoTranslated?: boolean;
+  videoDurationMs?: number | null;
   viewsCount: number | null;
   likesCount: number | null;
   repliesCount: number | null;
@@ -53,6 +62,8 @@ export interface FilterSettings {
   slopThreshold: number; // >= this => slop (default 65)
   grayZoneMin: number; // >= this && < slopThreshold => gray_zone (default 35)
   protectFollowed: boolean;
+  filterAutomatedAccounts: boolean;
+  filterParodyAccounts: boolean;
   showDebugBadges: boolean;
   aiProvider: AIProviderKind;
   // BYOK (OpenAI / Groq / Gemini OpenAI-compat / OpenRouter)
@@ -70,6 +81,8 @@ export const DEFAULT_SETTINGS: FilterSettings = {
   slopThreshold: 65,
   grayZoneMin: 35,
   protectFollowed: true,
+  filterAutomatedAccounts: true,
+  filterParodyAccounts: false,
   showDebugBadges: false,
   aiProvider: "none",
   byokBaseUrl: "https://api.groq.com/openai/v1",
@@ -79,9 +92,17 @@ export const DEFAULT_SETTINGS: FilterSettings = {
   ollamaModel: "qwen2.5:7b",
 };
 
+export type AISlopCategory =
+  | "rage_bait"
+  | "empty_prompt"
+  | "clickbait_spam"
+  | "artificial_inflation"
+  | "clean";
+
 export interface AIClassificationItem {
   tweetId: string;
   isSlop: boolean;
+  category: AISlopCategory;
   confidence: number; // 0..1
   reason: string;
 }
@@ -103,6 +124,7 @@ export const DEFAULT_STATS: FilterStats = {
 export interface CachedAIDecision {
   tweetId: string;
   isSlop: boolean;
+  category?: AISlopCategory;
   confidence: number;
   reason: string;
   cachedAt: number;

@@ -52,6 +52,7 @@ async function handleClassifyBatch(tweets: TweetSignal[]): Promise<AIClassificat
       combined.push({
         tweetId: hit.tweetId,
         isSlop: hit.isSlop,
+        category: hit.category ?? (hit.isSlop ? "clickbait_spam" : "clean"),
         confidence: hit.confidence,
         reason: hit.reason,
       });
@@ -111,5 +112,5 @@ async function handleTestProvider(): Promise<string> {
   if (!first) {
     throw new Error("O modelo respondeu sem resultados no schema esperado.");
   }
-  return `OK (${provider.name}): isSlop=${first.isSlop} (${Math.round(first.confidence * 100)}%) — "${first.reason}"`;
+  return `OK (${provider.name}): isSlop=${first.isSlop} [${first.category}] (${Math.round(first.confidence * 100)}%) — "${first.reason}"`;
 }

@@ -37,6 +37,12 @@ const BAIT_HOOK_PATTERNS: Array<{ pattern: RegExp; label: string; points: number
     label: "Movie-recap / viral story template",
     points: 18,
   },
+  {
+    pattern:
+      /\b(which one are you picking|which one would you|pick one|only one can stay|one (has|gotta) to go|wrong answers only|name a better|change my mind|hot take:|qual voc[eê] escolhe|s[oó] um pode ficar|um tem que sair|respostas erradas|mude minha opini[aã]o)\b/i,
+    label: "Empty prompt / hot-take bait",
+    points: 22,
+  },
 ];
 
 // Generic viral-aggregator / repurposed-account bio cues
@@ -89,9 +95,30 @@ export function evaluateTweetHeuristic(
 
   const reasons: ScoreReason[] = [];
   const { author } = tweet;
+  const isOfficialOrg =
+    author.verifiedType === "business" || author.verifiedType === "government";
+  const isPaidBlueUnfollowed =
+    author.isBlueVerified && !isOfficialOrg && !author.isFollowing;
 
-  // 3. Revenue-share incentive: Paid Blue Checkmark on non-followed account
-  if (author.isBlueVerified && !author.isFollowing) {
+  // 2b. Official X account disclosure labels (user-toggleable in Popup)
+  if (settings.filterAutomatedAccounts && author.isAutomatedLabel && !author.isFollowing) {
+    reasons.push({
+      code: "X_AUTOMATED_LABEL",
+      label: "Official X 'Automated' (bot) label",
+      points: 70,
+    });
+  }
+  if (settings.filterParodyAccounts && author.isParodyLabel && !author.isFollowing) {
+    reasons.push({
+      code: "X_PARODY_LABEL",
+      label: "Official X 'Parody / Fan' label",
+      points: 20,
+    });
+  }
+
+  // 3. Revenue-share incentive: Paid Blue Checkmark on non-followed individual account
+  // (Gold Business and Grey Government badges are excluded)
+  if (isPaidBlueUnfollowed) {
     reasons.push({
       code: "BLUE_UNFOLLOWED",
       label: "Paid Blue badge (not followed)",
@@ -177,8 +204,7 @@ export function evaluateTweetHeuristic(
 
   // 6b. Small unfollowed Blue account posting video clips (high-frequency monetization farm profile)
   if (
-    author.isBlueVerified &&
-    !author.isFollowing &&
+    isPaidBlueUnfollowed &&
     tweet.hasVideo &&
     author.followersCount !== null &&
     author.followersCount < 25_000
@@ -188,6 +214,79 @@ export function evaluateTweetHeuristic(
       label: `Small Blue account (${Math.round(author.followersCount / 100) / 10}k followers) posting clip`,
       points: 16,
     });
+  }
+
+  // 6c. Self-quote loop (quoting own prior post to double-dip algorithmic reach)
+  if (tweet.isSelfQuote && author.isBlueVerified && !author.isFollowing) {
+    reasons.push({
+      code: "SELF_QUOTE_FARM",
+      label: "Self-quoting own post for extra reach",
+      points: 20,
+    });
+  }
+
+  // 6d. Ultra-short looping video clip (<= 8s Douyin/TikTok loop-farming without source)
+  if (
+    tweet.hasVideo &&
+    tweet.videoDurationMs != null &&
+    tweet.videoDurationMs > 0 &&
+    tweet.videoDurationMs <= 8000 &&
+    author.isBlueVerified &&
+    !author.isFollowing &&
+    !tweet.hasExternalLink
+  ) {
+    reasons.push({
+      code: "MICRO_LOOP_VIDEO",
+      label: `Micro-loop clip (${Math.round(tweet.videoDurationMs / 1000)}s) without source`,
+      points: 12,
+    });
+  }
+
+  // 6e. Auto-generated / numeric-tail handle pattern on unfollowed Blue accounts
+  if (author.isBlueVerified && !author.isFollowing) {
+    if (/\d{5,}$/.test(author.handle)) {
+      reasons.push({
+        code: "RANDOM_NUMERIC_HANDLE",
+        label: "Auto-generated numeric-tail handle",
+        points: 14,
+      });
+    } else if (/\d{3,4}$/.test(author.handle) && (tweet.hasVideo || tweet.isSelfQuote)) {
+      reasons.push({
+        code: "NUMERIC_HANDLE_TAIL",
+        label: "Numeric-suffix handle on viral clip",
+        points: 8,
+      });
+    }
+  }
+
+  // 6f. High reply-to-like ratio (classic rage-bait / empty comment-prompt "ratio" signal)
+  // Pushes text-only rage-bait into gray_zone (>= 35 with Blue) so Layer 3 AI inspects it semantically
+  if (
+    author.isBlueVerified &&
+    !author.isFollowing &&
+    tweet.repliesCount !== null &&
+    tweet.likesCount !== null &&
+    tweet.repliesCount >= 40 &&
+    tweet.repliesCount >= Math.max(1, tweet.likesCount) * 0.45
+  ) {
+    reasons.push({
+      code: "RAGE_BAIT_RATIO",
+      label: `High reply-to-like ratio (${tweet.repliesCount} replies vs ${tweet.likesCount} likes)`,
+      points: 22,
+    });
+  }
+
+  // 6g. Mass hashtag or @mention stuffing (artificial inflation / trend hijacking)
+  if (author.isBlueVerified && !author.isFollowing && !tweet.isReply) {
+    const hashtagCount = (tweet.text.match(/#[\p{L}\p{N}_]+/gu) ?? []).length;
+    const mentionCount = (tweet.text.match(/@[A-Za-z0-9_]+/g) ?? []).length;
+    if (hashtagCount >= 5 || mentionCount >= 4) {
+      reasons.push({
+        code: "ARTIFICIAL_TAG_STUFFING",
+        label: `Trend hijacking (${hashtagCount} hashtags / ${mentionCount} mentions)`,
+        points: 21,
+      });
+    }
   }
 
   // 7. Generic aggregator / viral farm bio

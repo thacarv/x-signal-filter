@@ -71,6 +71,33 @@ function parseTweetNode(node: Record<string, unknown>): TweetSignal | null {
     rawHandle;
 
   const isBlueVerified = Boolean(userResult.is_blue_verified || userLegacy.verified);
+  const rawVerifiedType = String(
+    userLegacy.verified_type ??
+      (userResult.verification as Record<string, unknown> | undefined)?.verified_type ??
+      ""
+  ).toLowerCase();
+  const verifiedType =
+    rawVerifiedType === "business"
+      ? "business"
+      : rawVerifiedType === "government"
+        ? "government"
+        : isBlueVerified
+          ? "blue"
+          : "none";
+
+  // Official X profile labels: AutomatedLabel (bot) & Parody/Commentary/Fan label
+  const affiliateLabel = (
+    userResult.affiliates_highlighted_label as Record<string, unknown> | undefined
+  )?.label as Record<string, unknown> | undefined;
+  const userLabelType = String(affiliateLabel?.userLabelType ?? "").toLowerCase();
+  const isAutomatedLabel = userLabelType === "automatedlabel" || userLabelType.includes("automated");
+
+  const rawParodyField = String(userResult.parody_commentary_fan_label ?? "").toLowerCase();
+  const isParodyLabel =
+    userLabelType === "parodylabel" ||
+    userLabelType.includes("parody") ||
+    (Boolean(rawParodyField) && rawParodyField !== "none");
+
   const relationshipPerspectives = userResult.relationship_perspectives as
     | Record<string, unknown>
     | undefined;
@@ -99,12 +126,27 @@ function parseTweetNode(node: Record<string, unknown>): TweetSignal | null {
 
   let hasVideo = false;
   let hasImage = false;
+  let videoDurationMs: number | null = null;
   for (const m of mediaList) {
     if (!m || typeof m !== "object") continue;
-    const mType = String((m as Record<string, unknown>).type ?? "");
-    if (mType === "video" || mType === "animated_gif") hasVideo = true;
+    const mediaRec = m as Record<string, unknown>;
+    const mType = String(mediaRec.type ?? "");
+    if (mType === "video" || mType === "animated_gif") {
+      hasVideo = true;
+      const videoInfo = mediaRec.video_info as Record<string, unknown> | undefined;
+      const dur = toSafeNumber(videoInfo?.duration_millis);
+      if (dur !== null && (videoDurationMs === null || dur < videoDurationMs)) {
+        videoDurationMs = dur;
+      }
+    }
     if (mType === "photo") hasImage = true;
   }
+
+  // Detect self-quote loop (quoting one's own prior post to double-dip algorithmic reach)
+  const quotedHandle = extractQuotedAuthorHandle(node);
+  const normalizedHandle = rawHandle.toLowerCase();
+  const isSelfQuote = Boolean(quotedHandle && quotedHandle === normalizedHandle);
+  const lang = typeof legacy.lang === "string" && legacy.lang ? legacy.lang.toLowerCase() : null;
 
   const urls = Array.isArray(entities.urls) ? entities.urls : [];
   const hasExternalLink = urls.some((u) => {
@@ -125,11 +167,14 @@ function parseTweetNode(node: Record<string, unknown>): TweetSignal | null {
     tweetId,
     text: fullText.replace(/https:\/\/t\.co\/\w+/g, "").trim(),
     author: {
-      handle: rawHandle.toLowerCase(),
+      handle: normalizedHandle,
       displayName,
       isBlueVerified,
+      verifiedType,
+      isAutomatedLabel,
+      isParodyLabel,
       isFollowing,
-      followersCount: toSafeNumber(userLegacy.followers_count),
+      followersCount: toSafeNumber(userLegacy.followers_count ?? userResult.followers_count),
       followingCount: toSafeNumber(userLegacy.friends_count),
       statusesCount: toSafeNumber(userLegacy.statuses_count),
       createdAt,
@@ -140,11 +185,35 @@ function parseTweetNode(node: Record<string, unknown>): TweetSignal | null {
     hasExternalLink,
     isReply: Boolean(legacy.in_reply_to_status_id_str),
     isRetweet: Boolean(legacy.retweeted_status_result),
+    isSelfQuote,
+    lang,
+    isAutoTranslated: false,
+    videoDurationMs,
     viewsCount,
     likesCount: toSafeNumber(legacy.favorite_count),
     repliesCount: toSafeNumber(legacy.reply_count),
     source: "graphql",
   };
+}
+
+function extractQuotedAuthorHandle(node: Record<string, unknown>): string | null {
+  const quotedWrapper = node.quoted_status_result as Record<string, unknown> | undefined;
+  let quoted = quotedWrapper?.result as Record<string, unknown> | undefined;
+  if (!quoted) return null;
+  if (quoted.__typename === "TweetWithVisibilityResults" && quoted.tweet && typeof quoted.tweet === "object") {
+    quoted = quoted.tweet as Record<string, unknown>;
+  }
+  const core = quoted.core as Record<string, unknown> | undefined;
+  const userResults = core?.user_results as Record<string, unknown> | undefined;
+  const userResult = userResults?.result as Record<string, unknown> | undefined;
+  if (!userResult) return null;
+  const userLegacy = (userResult.legacy as Record<string, unknown> | undefined) ?? {};
+  const userCore = (userResult.core as Record<string, unknown> | undefined) ?? {};
+  const screenName =
+    (typeof userLegacy.screen_name === "string" && userLegacy.screen_name) ||
+    (typeof userCore.screen_name === "string" && userCore.screen_name) ||
+    "";
+  return screenName ? screenName.toLowerCase() : null;
 }
 
 function toSafeNumber(val: unknown): number | null {

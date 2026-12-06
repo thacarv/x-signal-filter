@@ -300,4 +300,205 @@ describe("Layer 2 Heuristic Engine", () => {
     expect(res.score).toBeLessThan(DEFAULT_SETTINGS.grayZoneMin);
     expect(res.reasons.some((r) => r.code === "ESTABLISHED_AUDIENCE")).toBe(true);
   });
+
+  it("flags foreign auto-translated self-quote micro-loop clip farm (@qixioxio213 pattern)", () => {
+    const selfQuoteLoopFarm: TweetSignal = {
+      tweetId: "2129990003",
+      text: "Se houver uma próxima vida, vamos virar gatinhos, tá?",
+      author: {
+        handle: "qixioxio213",
+        displayName: "十三娘/Thirteen",
+        isBlueVerified: true,
+        isFollowing: false,
+        followersCount: 18000,
+        followingCount: 900,
+        statusesCount: 4500,
+        createdAt: "Wed Jan 15 00:00:00 +0000 2025",
+        bio: "",
+      },
+      hasVideo: true,
+      hasImage: false,
+      hasExternalLink: false,
+      isReply: false,
+      isRetweet: false,
+      isSelfQuote: true,
+      lang: "zh",
+      isAutoTranslated: true,
+      videoDurationMs: 3000,
+      viewsCount: 202000,
+      likesCount: 11000,
+      repliesCount: 46,
+      source: "graphql",
+    };
+
+    const res = evaluateTweetHeuristic(selfQuoteLoopFarm, {
+      settings: DEFAULT_SETTINGS,
+      now: FIXED_NOW,
+    });
+
+    expect(res.verdict).toBe("slop");
+    expect(res.score).toBeGreaterThanOrEqual(80);
+    expect(res.reasons.some((r) => r.code === "SELF_QUOTE_FARM")).toBe(true);
+    expect(res.reasons.some((r) => r.code === "MICRO_LOOP_VIDEO")).toBe(true);
+    expect(res.reasons.some((r) => r.code === "NUMERIC_HANDLE_TAIL")).toBe(true);
+    expect(res.reasons.some((r) => r.code === "FOREIGN_VIRAL_PUSH")).toBe(false);
+  });
+
+  it("never false-positives on genuine foreign researchers sharing links or text", () => {
+    const foreignResearcher: TweetSignal = {
+      tweetId: "2129990004",
+      text: "We just released our new open-source paper and code for efficient KV-cache compression.",
+      author: {
+        handle: "kenji_ml",
+        displayName: "Kenji",
+        isBlueVerified: true,
+        isFollowing: false,
+        followersCount: 8500,
+        followingCount: 300,
+        statusesCount: 900,
+        createdAt: "Fri Mar 10 00:00:00 +0000 2021",
+        bio: "ML Systems Researcher",
+      },
+      hasVideo: false,
+      hasImage: true,
+      hasExternalLink: true,
+      isReply: false,
+      isRetweet: false,
+      isSelfQuote: false,
+      lang: "ja",
+      isAutoTranslated: true,
+      videoDurationMs: null,
+      viewsCount: 12000,
+      likesCount: 420,
+      repliesCount: 15,
+      source: "graphql",
+    };
+
+    const res = evaluateTweetHeuristic(foreignResearcher, {
+      settings: DEFAULT_SETTINGS,
+      now: FIXED_NOW,
+    });
+
+    expect(res.verdict).toBe("clean");
+    expect(res.score).toBeLessThan(DEFAULT_SETTINGS.grayZoneMin);
+  });
+
+  it("routes text-only rage-bait ratio, empty prompts, and hashtag stuffing into gray_zone for Layer 3 AI", () => {
+    const emptyPromptTweet: TweetSignal = {
+      tweetId: "401",
+      text: "Which one are you picking? Only one can stay!",
+      author: {
+        handle: "pop_polls",
+        displayName: "Pop Polls",
+        isBlueVerified: true,
+        isFollowing: false,
+        followersCount: 30000,
+        followingCount: 200,
+        statusesCount: 3000,
+        createdAt: "Wed Jan 01 00:00:00 +0000 2024",
+        bio: "Fun polls",
+      },
+      hasVideo: false,
+      hasImage: true,
+      hasExternalLink: false,
+      isReply: false,
+      isRetweet: false,
+      viewsCount: 25000,
+      likesCount: 200,
+      repliesCount: 180,
+      source: "graphql",
+    };
+
+    const resEmpty = evaluateTweetHeuristic(emptyPromptTweet, {
+      settings: DEFAULT_SETTINGS,
+      now: FIXED_NOW,
+    });
+    expect(resEmpty.verdict).toBe("gray_zone");
+    expect(resEmpty.reasons.some((r) => r.code === "RAGE_BAIT_RATIO")).toBe(true);
+
+    const tagStuffingTweet: TweetSignal = {
+      ...emptyPromptTweet,
+      tweetId: "402",
+      text: "Breaking update! #AI #Tech #Crypto #Viral #News #Trending",
+      likesCount: 150,
+      repliesCount: 5,
+    };
+
+    const resTags = evaluateTweetHeuristic(tagStuffingTweet, {
+      settings: DEFAULT_SETTINGS,
+      now: FIXED_NOW,
+    });
+    expect(resTags.verdict).toBe("gray_zone");
+    expect(resTags.reasons.some((r) => r.code === "ARTIFICIAL_TAG_STUFFING")).toBe(true);
+  });
+
+  it("respects toggleable Automated & Parody X labels and exempts Gold Business badges", () => {
+    const automatedBot: TweetSignal = {
+      tweetId: "501",
+      text: "Weather update: sunny 24C",
+      author: {
+        handle: "weather_auto_bot",
+        displayName: "Weather Bot",
+        isBlueVerified: false,
+        verifiedType: "none",
+        isAutomatedLabel: true,
+        isParodyLabel: false,
+        isFollowing: false,
+        followersCount: 3000,
+        followingCount: 1,
+        statusesCount: 1000,
+        createdAt: "Mon Jan 01 00:00:00 +0000 2024",
+        bio: "Automated account",
+      },
+      hasVideo: false,
+      hasImage: false,
+      hasExternalLink: false,
+      isReply: false,
+      isRetweet: false,
+      viewsCount: 500,
+      likesCount: 5,
+      repliesCount: 0,
+      source: "graphql",
+    };
+
+    const blockedWhenOn = evaluateTweetHeuristic(automatedBot, {
+      settings: { ...DEFAULT_SETTINGS, filterAutomatedAccounts: true },
+      now: FIXED_NOW,
+    });
+    expect(blockedWhenOn.verdict).toBe("slop");
+    expect(blockedWhenOn.reasons.some((r) => r.code === "X_AUTOMATED_LABEL")).toBe(true);
+
+    const allowedWhenOff = evaluateTweetHeuristic(automatedBot, {
+      settings: { ...DEFAULT_SETTINGS, filterAutomatedAccounts: false },
+      now: FIXED_NOW,
+    });
+    expect(allowedWhenOff.verdict).toBe("clean");
+    expect(allowedWhenOff.score).toBe(0);
+
+    const goldBusiness: TweetSignal = {
+      ...automatedBot,
+      tweetId: "502",
+      author: {
+        ...automatedBot.author,
+        handle: "official_brand",
+        isBlueVerified: true,
+        verifiedType: "business",
+        isAutomatedLabel: false,
+        isParodyLabel: true,
+      },
+    };
+
+    const bizDefault = evaluateTweetHeuristic(goldBusiness, {
+      settings: { ...DEFAULT_SETTINGS, filterParodyAccounts: false },
+      now: FIXED_NOW,
+    });
+    expect(bizDefault.score).toBe(0);
+    expect(bizDefault.reasons.some((r) => r.code === "BLUE_UNFOLLOWED")).toBe(false);
+
+    const parodyOn = evaluateTweetHeuristic(goldBusiness, {
+      settings: { ...DEFAULT_SETTINGS, filterParodyAccounts: true },
+      now: FIXED_NOW,
+    });
+    expect(parodyOn.reasons.some((r) => r.code === "X_PARODY_LABEL")).toBe(true);
+  });
 });

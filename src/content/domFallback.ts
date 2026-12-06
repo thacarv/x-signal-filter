@@ -50,18 +50,48 @@ export function extractFallbackFromArticle(
     }
   );
 
+  const articleText = article.innerText ?? "";
+  const isAutoTranslated = /\b(Traduzido do|Translated from)\b/i.test(articleText);
+  const domAutomated = /\b(Automatizado por|Automated by|Conta automatizada|Automated account)\b/i.test(
+    articleText
+  );
+  const domParody = /\b(Conta de par[oó]dia|Parody account)\b/i.test(articleText);
+
   const cachedAuthor = knownAuthors.get(handle);
-  const author: AuthorMetadata = cachedAuthor ?? {
-    handle,
-    displayName: handle,
-    isBlueVerified: Boolean(verifiedIcon),
-    isFollowing: false,
-    followersCount: null,
-    followingCount: null,
-    statusesCount: null,
-    createdAt: null,
-    bio: "",
-  };
+  const author: AuthorMetadata = cachedAuthor
+    ? {
+        ...cachedAuthor,
+        isAutomatedLabel: cachedAuthor.isAutomatedLabel || domAutomated,
+        isParodyLabel: cachedAuthor.isParodyLabel || domParody,
+      }
+    : {
+        handle,
+        displayName: handle,
+        isBlueVerified: Boolean(verifiedIcon),
+        verifiedType: verifiedIcon ? "blue" : "none",
+        isAutomatedLabel: domAutomated,
+        isParodyLabel: domParody,
+        isFollowing: false,
+        followersCount: null,
+        followingCount: null,
+        statusesCount: null,
+        createdAt: null,
+        bio: "",
+      };
+
+  // Detect self-quote in DOM: same @handle appears inside a nested quote container
+  const escapedHandle = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const handleMatches = articleText.match(new RegExp(`@${escapedHandle}\\b`, "gi"));
+  const isSelfQuote = Boolean(handleMatches && handleMatches.length >= 2);
+
+  // Detect micro-loop duration badge (e.g., "0:03" .. "0:08") in DOM video player
+  let videoDurationMs: number | null = null;
+  if (hasVideo) {
+    const durMatch = articleText.match(/\b0:0([1-9])\b/);
+    if (durMatch?.[1]) {
+      videoDurationMs = Number(durMatch[1]) * 1000;
+    }
+  }
 
   return {
     tweetId,
@@ -72,6 +102,10 @@ export function extractFallbackFromArticle(
     hasExternalLink: extLinks,
     isReply: false,
     isRetweet: false,
+    isSelfQuote,
+    lang: null,
+    isAutoTranslated,
+    videoDurationMs,
     viewsCount: null,
     likesCount: null,
     repliesCount: null,

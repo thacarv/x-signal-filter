@@ -131,7 +131,7 @@ function processArticle(article: HTMLElement, force = false): void {
     tweetSignals.set(tweetId, signal);
   }
 
-  const renderKey = `${tweetId}:${signal.source}:${settings.displayMode}:${settings.slopThreshold}:${settings.showDebugBadges}:${overrides[signal.author.handle] ?? ""}:${aiDecisions.has(tweetId) ? "ai" : "l2"}`;
+  const renderKey = `${tweetId}:${signal.source}:${settings.displayMode}:${settings.slopThreshold}:${settings.filterAutomatedAccounts}:${settings.filterParodyAccounts}:${settings.showDebugBadges}:${overrides[signal.author.handle] ?? ""}:${aiDecisions.has(tweetId) ? "ai" : "l2"}`;
   if (!force && article.dataset.xsfRenderKey === renderKey) return;
   article.dataset.xsfRenderKey = renderKey;
 
@@ -145,6 +145,7 @@ function processArticle(article: HTMLElement, force = false): void {
   // Apply Layer 3 AI classification if already available for this tweet
   const aiItem = aiDecisions.get(tweetId);
   if (aiItem && heuristic.classifiedBy !== "override") {
+    const catPrefix = aiItem.isSlop ? `[${aiItem.category}] ` : "";
     finalResult = {
       score: aiItem.isSlop
         ? Math.max(settings.slopThreshold, Math.round(aiItem.confidence * 100))
@@ -152,7 +153,7 @@ function processArticle(article: HTMLElement, force = false): void {
       verdict: aiItem.isSlop ? "slop" : "clean",
       reasons: heuristic.reasons,
       classifiedBy: "ai",
-      aiSummary: aiItem.reason,
+      aiSummary: `${catPrefix}${aiItem.reason}`,
     };
   } else if (
     heuristic.verdict === "gray_zone" &&

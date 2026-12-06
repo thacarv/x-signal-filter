@@ -37,6 +37,8 @@ const enabledInput = el<HTMLInputElement>("enabled");
 const thresholdInput = el<HTMLInputElement>("slopThreshold");
 const thresholdValue = el<HTMLElement>("thresholdValue");
 const protectFollowedInput = el<HTMLInputElement>("protectFollowed");
+const filterAutomatedInput = el<HTMLInputElement>("filterAutomatedAccounts");
+const filterParodyInput = el<HTMLInputElement>("filterParodyAccounts");
 const showDebugBadgesInput = el<HTMLInputElement>("showDebugBadges");
 const aiProviderSelect = el<HTMLSelectElement>("aiProvider");
 const byokFields = el<HTMLElement>("byokFields");
@@ -59,6 +61,8 @@ async function hydrate(): Promise<void> {
   thresholdInput.value = String(settings.slopThreshold);
   thresholdValue.textContent = `${settings.slopThreshold} / 100`;
   protectFollowedInput.checked = settings.protectFollowed;
+  filterAutomatedInput.checked = settings.filterAutomatedAccounts;
+  filterParodyInput.checked = settings.filterParodyAccounts;
   showDebugBadgesInput.checked = settings.showDebugBadges;
 
   const radio = document.querySelector<HTMLInputElement>(
@@ -131,6 +135,8 @@ function readFormSettings(): Partial<FilterSettings> {
     slopThreshold,
     grayZoneMin: Math.max(20, slopThreshold - 30),
     protectFollowed: protectFollowedInput.checked,
+    filterAutomatedAccounts: filterAutomatedInput.checked,
+    filterParodyAccounts: filterParodyInput.checked,
     showDebugBadges: showDebugBadgesInput.checked,
     aiProvider: aiProviderSelect.value as AIProviderKind,
     byokBaseUrl: byokBaseUrlInput.value.trim(),
@@ -169,6 +175,22 @@ function setStatus(text: string, isError = false): void {
 // Instant reactive toggles for top controls
 enabledInput.addEventListener("change", () => {
   void saveSettings({ enabled: enabledInput.checked });
+});
+
+protectFollowedInput.addEventListener("change", () => {
+  void saveSettings({ protectFollowed: protectFollowedInput.checked });
+});
+
+filterAutomatedInput.addEventListener("change", () => {
+  void saveSettings({ filterAutomatedAccounts: filterAutomatedInput.checked });
+});
+
+filterParodyInput.addEventListener("change", () => {
+  void saveSettings({ filterParodyAccounts: filterParodyInput.checked });
+});
+
+showDebugBadgesInput.addEventListener("change", () => {
+  void saveSettings({ showDebugBadges: showDebugBadgesInput.checked });
 });
 
 document.querySelectorAll<HTMLInputElement>('input[name="displayMode"]').forEach((radio) => {
