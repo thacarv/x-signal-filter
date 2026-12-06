@@ -20,6 +20,28 @@ const AI_BATCH_MAX_SIZE = 6;
 let settings: FilterSettings = { ...DEFAULT_SETTINGS };
 let overrides: Record<string, HandleOverride> = {};
 let isInitialized = false;
+let domObserver: MutationObserver | null = null;
+
+function isExtensionContextValid(): boolean {
+  try {
+    return typeof chrome !== "undefined" && Boolean(chrome.runtime?.id);
+  } catch {
+    return false;
+  }
+}
+
+function teardownIfInvalidated(): boolean {
+  if (isExtensionContextValid()) return false;
+  if (domObserver) {
+    domObserver.disconnect();
+    domObserver = null;
+  }
+  if (aiBatchTimer !== null) {
+    window.clearTimeout(aiBatchTimer);
+    aiBatchTimer = null;
+  }
+  return true;
+}
 
 // Passive metadata cache built from X's own GraphQL payloads
 const tweetSignals = new Map<string, TweetSignal>();
@@ -48,7 +70,13 @@ window.addEventListener("message", (event: MessageEvent) => {
 });
 
 async function init(): Promise<void> {
-  [settings, overrides] = await Promise.all([loadSettings(), loadOverrides()]);
+  if (!isExtensionContextValid()) return;
+  try {
+    [settings, overrides] = await Promise.all([loadSettings(), loadOverrides()]);
+  } catch {
+    return;
+  }
+  if (teardownIfInvalidated()) return;
   isInitialized = true;
 
   // Ask interceptor.ts (MAIN world) to replay any payloads captured during document_start
@@ -56,7 +84,7 @@ async function init(): Promise<void> {
 
   // React instantly when user changes settings or overrides in popup
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== "local") return;
+    if (areaName !== "local" || teardownIfInvalidated()) return;
     if (changes.xsf_settings?.newValue) {
       settings = { ...DEFAULT_SETTINGS, ...(changes.xsf_settings.newValue as Partial<FilterSettings>) };
       reprocessAllArticles();
@@ -68,10 +96,11 @@ async function init(): Promise<void> {
   });
 
   // Watch X's virtualized timeline DOM
-  const observer = new MutationObserver(() => {
+  domObserver = new MutationObserver(() => {
+    if (teardownIfInvalidated()) return;
     scheduleScan();
   });
-  observer.observe(document.documentElement, {
+  domObserver.observe(document.documentElement, {
     childList: true,
     subtree: true,
   });
@@ -89,6 +118,7 @@ function scheduleScan(): void {
 }
 
 function scanVisibleArticles(): void {
+  if (teardownIfInvalidated()) return;
   const articles = document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]');
   for (const article of articles) {
     processArticle(article);
@@ -96,6 +126,7 @@ function scanVisibleArticles(): void {
 }
 
 function reprocessAllArticles(): void {
+  if (teardownIfInvalidated()) return;
   const articles = document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]');
   for (const article of articles) {
     if (!settings.enabled) {
@@ -165,12 +196,12 @@ function processArticle(article: HTMLElement, force = false): void {
   }
 
   // Record stats once per unique tweetId
-  if (!countedStatsIds.has(tweetId)) {
+  if (!countedStatsIds.has(tweetId) && isExtensionContextValid()) {
     countedStatsIds.add(tweetId);
     void bumpStats({
       totalScanned: 1,
       heuristicFiltered: finalResult.verdict === "slop" && finalResult.classifiedBy === "heuristic" ? 1 : 0,
-    });
+    }).catch(() => undefined);
   }
 
   applyDecisionToArticle(
@@ -181,16 +212,20 @@ function processArticle(article: HTMLElement, force = false): void {
     settings.showDebugBadges,
     {
       onMarkHandle: (handle, verdict) => {
-        void setHandleOverride(handle, verdict).then((updated) => {
-          overrides = updated;
-          reprocessAllArticles();
-        });
+        if (teardownIfInvalidated()) return;
+        void setHandleOverride(handle, verdict)
+          .then((updated) => {
+            overrides = updated;
+            reprocessAllArticles();
+          })
+          .catch(() => undefined);
       },
     }
   );
 }
 
 function enqueueForAIClassification(signal: TweetSignal): void {
+  if (teardownIfInvalidated()) return;
   pendingAIQueue.set(signal.tweetId, signal);
   if (pendingAIQueue.size >= AI_BATCH_MAX_SIZE) {
     flushAIBatch();
@@ -205,36 +240,46 @@ function enqueueForAIClassification(signal: TweetSignal): void {
 }
 
 function flushAIBatch(): void {
-  if (pendingAIQueue.size === 0) return;
+  if (pendingAIQueue.size === 0 || teardownIfInvalidated()) return;
   const batch = Array.from(pendingAIQueue.values()).slice(0, AI_BATCH_MAX_SIZE);
   for (const item of batch) {
     pendingAIQueue.delete(item.tweetId);
     inFlightAIIds.add(item.tweetId);
   }
 
-  chrome.runtime.sendMessage(
-    { type: "CLASSIFY_GRAY_ZONE_BATCH", tweets: batch },
-    (response?: { ok?: boolean; results?: AIClassificationItem[]; error?: string }) => {
-      for (const item of batch) inFlightAIIds.delete(item.tweetId);
+  try {
+    chrome.runtime.sendMessage(
+      { type: "CLASSIFY_GRAY_ZONE_BATCH", tweets: batch },
+      (response?: { ok?: boolean; results?: AIClassificationItem[]; error?: string }) => {
+        for (const item of batch) inFlightAIIds.delete(item.tweetId);
 
-      if (chrome.runtime.lastError || !response?.ok || !Array.isArray(response.results)) {
-        return;
-      }
+        if (
+          teardownIfInvalidated() ||
+          chrome.runtime.lastError ||
+          !response?.ok ||
+          !Array.isArray(response.results)
+        ) {
+          return;
+        }
 
-      let aiFiltered = 0;
-      let aiCleared = 0;
-      for (const res of response.results) {
-        aiDecisions.set(res.tweetId, res);
-        if (res.isSlop) aiFiltered++;
-        else aiCleared++;
-      }
+        let aiFiltered = 0;
+        let aiCleared = 0;
+        for (const res of response.results) {
+          aiDecisions.set(res.tweetId, res);
+          if (res.isSlop) aiFiltered++;
+          else aiCleared++;
+        }
 
-      if (aiFiltered > 0 || aiCleared > 0) {
-        void bumpStats({ aiFiltered, aiCleared });
+        if ((aiFiltered > 0 || aiCleared > 0) && isExtensionContextValid()) {
+          void bumpStats({ aiFiltered, aiCleared }).catch(() => undefined);
+        }
+        reprocessAllArticles();
       }
-      reprocessAllArticles();
-    }
-  );
+    );
+  } catch {
+    for (const item of batch) inFlightAIIds.delete(item.tweetId);
+    teardownIfInvalidated();
+  }
 }
 
-void init();
+void init().catch(() => undefined);
