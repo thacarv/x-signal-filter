@@ -1,0 +1,224 @@
+import { evaluateTweetHeuristic } from "../core/heuristics";
+import { bumpStats, loadOverrides, loadSettings, setHandleOverride } from "../core/storage";
+import {
+  DEFAULT_SETTINGS,
+  type AIClassificationItem,
+  type AuthorMetadata,
+  type FilterSettings,
+  type HandleOverride,
+  type ScoreResult,
+  type TweetSignal,
+} from "../core/types";
+import { extractFallbackFromArticle, extractTweetIdFromArticle } from "./domFallback";
+import { applyDecisionToArticle, clearDecisionFromArticle } from "./ui";
+
+const GRAPHQL_CHANNEL = "X_SIGNAL_FILTER_GRAPHQL";
+const AI_BATCH_DEBOUNCE_MS = 650;
+const AI_BATCH_MAX_SIZE = 6;
+
+let settings: FilterSettings = { ...DEFAULT_SETTINGS };
+let overrides: Record<string, HandleOverride> = {};
+
+// Passive metadata cache built from X's own GraphQL payloads
+const tweetSignals = new Map<string, TweetSignal>();
+const authorCache = new Map<string, AuthorMetadata>();
+const aiDecisions = new Map<string, AIClassificationItem>();
+const countedStatsIds = new Set<string>();
+
+// Gray-zone AI batch queue
+const pendingAIQueue = new Map<string, TweetSignal>();
+const inFlightAIIds = new Set<string>();
+let aiBatchTimer: number | null = null;
+
+async function init(): Promise<void> {
+  [settings, overrides] = await Promise.all([loadSettings(), loadOverrides()]);
+
+  // Listen to passive GraphQL payloads from interceptor.ts (MAIN world)
+  window.addEventListener("message", (event: MessageEvent) => {
+    if (event.origin !== window.location.origin) return;
+    const data = event.data as { channel?: string; tweets?: TweetSignal[] } | null;
+    if (!data || data.channel !== GRAPHQL_CHANNEL || !Array.isArray(data.tweets)) return;
+
+    for (const tweet of data.tweets) {
+      tweetSignals.set(tweet.tweetId, tweet);
+      authorCache.set(tweet.author.handle, tweet.author);
+    }
+    scanVisibleArticles();
+  });
+
+  // React instantly when user changes settings or overrides in popup
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local") return;
+    if (changes.xsf_settings?.newValue) {
+      settings = { ...DEFAULT_SETTINGS, ...(changes.xsf_settings.newValue as Partial<FilterSettings>) };
+      reprocessAllArticles();
+    }
+    if (changes.xsf_handle_overrides?.newValue) {
+      overrides = changes.xsf_handle_overrides.newValue as Record<string, HandleOverride>;
+      reprocessAllArticles();
+    }
+  });
+
+  // Watch X's virtualized timeline DOM
+  const observer = new MutationObserver(() => {
+    scheduleScan();
+  });
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+  });
+
+  scanVisibleArticles();
+}
+
+let scanRaf: number | null = null;
+function scheduleScan(): void {
+  if (scanRaf !== null) return;
+  scanRaf = window.requestAnimationFrame(() => {
+    scanRaf = null;
+    scanVisibleArticles();
+  });
+}
+
+function scanVisibleArticles(): void {
+  const articles = document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]');
+  for (const article of articles) {
+    processArticle(article);
+  }
+}
+
+function reprocessAllArticles(): void {
+  const articles = document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]');
+  for (const article of articles) {
+    if (!settings.enabled) {
+      clearDecisionFromArticle(article);
+    } else {
+      processArticle(article, true);
+    }
+  }
+}
+
+function processArticle(article: HTMLElement, force = false): void {
+  if (!settings.enabled) {
+    clearDecisionFromArticle(article);
+    return;
+  }
+
+  const tweetId = extractTweetIdFromArticle(article);
+  if (!tweetId) return;
+
+  // Prefer rich GraphQL signal; fall back to DOM extraction
+  let signal = tweetSignals.get(tweetId);
+  if (!signal) {
+    const domSignal = extractFallbackFromArticle(article, authorCache);
+    if (!domSignal) return;
+    signal = domSignal;
+    tweetSignals.set(tweetId, signal);
+  }
+
+  const renderKey = `${tweetId}:${signal.source}:${settings.displayMode}:${settings.slopThreshold}:${settings.showDebugBadges}:${overrides[signal.author.handle] ?? ""}:${aiDecisions.has(tweetId) ? "ai" : "l2"}`;
+  if (!force && article.dataset.xsfRenderKey === renderKey) return;
+  article.dataset.xsfRenderKey = renderKey;
+
+  const heuristic = evaluateTweetHeuristic(signal, {
+    settings,
+    userOverride: overrides[signal.author.handle],
+  });
+
+  let finalResult: ScoreResult = heuristic;
+
+  // Apply Layer 3 AI classification if already available for this tweet
+  const aiItem = aiDecisions.get(tweetId);
+  if (aiItem && heuristic.classifiedBy !== "override") {
+    finalResult = {
+      score: aiItem.isSlop
+        ? Math.max(settings.slopThreshold, Math.round(aiItem.confidence * 100))
+        : Math.min(settings.grayZoneMin - 1, Math.round((1 - aiItem.confidence) * 30)),
+      verdict: aiItem.isSlop ? "slop" : "clean",
+      reasons: heuristic.reasons,
+      classifiedBy: "ai",
+      aiSummary: aiItem.reason,
+    };
+  } else if (
+    heuristic.verdict === "gray_zone" &&
+    settings.aiProvider !== "none" &&
+    !inFlightAIIds.has(tweetId) &&
+    !pendingAIQueue.has(tweetId)
+  ) {
+    enqueueForAIClassification(signal);
+  }
+
+  // Record stats once per unique tweetId
+  if (!countedStatsIds.has(tweetId)) {
+    countedStatsIds.add(tweetId);
+    void bumpStats({
+      totalScanned: 1,
+      heuristicFiltered: finalResult.verdict === "slop" && finalResult.classifiedBy === "heuristic" ? 1 : 0,
+    });
+  }
+
+  applyDecisionToArticle(
+    article,
+    signal,
+    finalResult,
+    settings.displayMode,
+    settings.showDebugBadges,
+    {
+      onMarkHandle: (handle, verdict) => {
+        void setHandleOverride(handle, verdict).then((updated) => {
+          overrides = updated;
+          reprocessAllArticles();
+        });
+      },
+    }
+  );
+}
+
+function enqueueForAIClassification(signal: TweetSignal): void {
+  pendingAIQueue.set(signal.tweetId, signal);
+  if (pendingAIQueue.size >= AI_BATCH_MAX_SIZE) {
+    flushAIBatch();
+    return;
+  }
+  if (aiBatchTimer === null) {
+    aiBatchTimer = window.setTimeout(() => {
+      aiBatchTimer = null;
+      flushAIBatch();
+    }, AI_BATCH_DEBOUNCE_MS);
+  }
+}
+
+function flushAIBatch(): void {
+  if (pendingAIQueue.size === 0) return;
+  const batch = Array.from(pendingAIQueue.values()).slice(0, AI_BATCH_MAX_SIZE);
+  for (const item of batch) {
+    pendingAIQueue.delete(item.tweetId);
+    inFlightAIIds.add(item.tweetId);
+  }
+
+  chrome.runtime.sendMessage(
+    { type: "CLASSIFY_GRAY_ZONE_BATCH", tweets: batch },
+    (response?: { ok?: boolean; results?: AIClassificationItem[]; error?: string }) => {
+      for (const item of batch) inFlightAIIds.delete(item.tweetId);
+
+      if (chrome.runtime.lastError || !response?.ok || !Array.isArray(response.results)) {
+        return;
+      }
+
+      let aiFiltered = 0;
+      let aiCleared = 0;
+      for (const res of response.results) {
+        aiDecisions.set(res.tweetId, res);
+        if (res.isSlop) aiFiltered++;
+        else aiCleared++;
+      }
+
+      if (aiFiltered > 0 || aiCleared > 0) {
+        void bumpStats({ aiFiltered, aiCleared });
+      }
+      reprocessAllArticles();
+    }
+  );
+}
+
+void init();

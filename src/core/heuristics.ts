@@ -1,0 +1,232 @@
+import type {
+  FilterSettings,
+  HandleOverride,
+  ScoreReason,
+  ScoreResult,
+  TweetSignal,
+} from "./types";
+
+// High-signal engagement-bait & movie-recap hooks (EN + PT)
+const BAIT_HOOK_PATTERNS: Array<{ pattern: RegExp; label: string; points: number }> = [
+  {
+    pattern:
+      /\b(never expected|didn['’]t expect|wait (until|till) the end|watch (until|till) the end|you won['’]t believe|what happened next|instant regret|goes wrong|went wrong)\b/i,
+    label: "Clickbait curiosity hook",
+    points: 20,
+  },
+  {
+    pattern:
+      /\b(n[aã]o esperava|espera at[eé] o final|assista at[eé] o final|voc[eê] n[aã]o vai acreditar|o que aconteceu depois|olha o final)\b/i,
+    label: "Gancho clickbait (PT)",
+    points: 20,
+  },
+  {
+    pattern:
+      /\b(comment\s+["'“]?[a-z0-9]+|reply\s+["'“]?[a-z0-9]+|drop a\s+|only\s+1%|99%\s+(fail|can['’]t)|who else remembers|unpopular opinion:|agree or disagree\??|rt if you|like if you)\b/i,
+    label: "Explicit engagement-bait CTA",
+    points: 22,
+  },
+  {
+    pattern:
+      /\b(comente\s+["'“]?[a-z0-9]+|digite\s+["'“]?[a-z0-9]+|s[oó]\s+1%|99%\s+erram|concorda ou discorda|curta se voc[eê]|rt se voc[eê]|qual o nome d[eo] filme)\b/i,
+    label: "CTA explícito de engajamento (PT)",
+    points: 22,
+  },
+  {
+    pattern: /\b(their best seller|this (old|poor|rich|homeless) (woman|man|guy|girl|kid) (just|was|became|turned out))\b/i,
+    label: "Movie-recap / viral story template",
+    points: 18,
+  },
+];
+
+// Generic viral-aggregator / repurposed-account bio cues
+const FARM_BIO_PATTERNS =
+  /\b(of movies|stories to the point|daily clips|viral videos|best clips|memes? daily|dm for (promo|credit|removal)|no copyright intended|all rights reserved to|parody account|clipes|cortes di[aá]rios|entretenimento|videos virais)\b/i;
+
+export interface EvaluateOptions {
+  settings: FilterSettings;
+  userOverride?: HandleOverride;
+  now?: Date;
+}
+
+/**
+ * Layer 2 — Pure, deterministic, explainable scoring engine (0-100).
+ * Runs in < 1ms with zero network requests.
+ */
+export function evaluateTweetHeuristic(
+  tweet: TweetSignal,
+  options: EvaluateOptions
+): ScoreResult {
+  const { settings, userOverride, now = new Date() } = options;
+
+  // 1. Explicit user feedback overrides everything
+  if (userOverride === "human") {
+    return {
+      score: 0,
+      verdict: "clean",
+      reasons: [{ code: "USER_WHITELIST", label: "Marked as human by you", points: 0 }],
+      classifiedBy: "override",
+    };
+  }
+  if (userOverride === "farm") {
+    return {
+      score: 100,
+      verdict: "slop",
+      reasons: [{ code: "USER_BLACKLIST", label: "Marked as farm by you", points: 100 }],
+      classifiedBy: "override",
+    };
+  }
+
+  // 2. Protect accounts the user deliberately follows
+  if (settings.protectFollowed && tweet.author.isFollowing) {
+    return {
+      score: 0,
+      verdict: "clean",
+      reasons: [{ code: "FOLLOWED_ACCOUNT", label: "Account you follow", points: 0 }],
+      classifiedBy: "heuristic",
+    };
+  }
+
+  const reasons: ScoreReason[] = [];
+  const { author } = tweet;
+
+  // 3. Revenue-share incentive: Paid Blue Checkmark on non-followed account
+  if (author.isBlueVerified && !author.isFollowing) {
+    reasons.push({
+      code: "BLUE_UNFOLLOWED",
+      label: "Paid Blue badge (not followed)",
+      points: 14,
+    });
+  }
+
+  // 4. Account velocity & output-to-follower ratio (GraphQL metadata)
+  const ageDays = computeAccountAgeDays(author.createdAt, now);
+  if (author.statusesCount !== null && ageDays !== null) {
+    const postsPerDay = author.statusesCount / Math.max(1, ageDays);
+    if (postsPerDay >= 24 && author.statusesCount >= 1000) {
+      reasons.push({
+        code: "EXTREME_POST_VELOCITY",
+        label: `High posting volume (~${Math.round(postsPerDay)} posts/day)`,
+        points: 24,
+      });
+    } else if (postsPerDay >= 12 && author.statusesCount >= 500) {
+      reasons.push({
+        code: "ELEVATED_POST_VELOCITY",
+        label: `Elevated volume (~${Math.round(postsPerDay)} posts/day)`,
+        points: 14,
+      });
+    }
+
+    if (ageDays < 90 && author.statusesCount >= 1000) {
+      reasons.push({
+        code: "NEW_ACCOUNT_FLOOD",
+        label: `Young account (${Math.round(ageDays)}d) with ${author.statusesCount.toLocaleString()} posts`,
+        points: 20,
+      });
+    }
+  }
+
+  if (
+    author.statusesCount !== null &&
+    author.followersCount !== null &&
+    author.statusesCount >= 5000
+  ) {
+    const postsPerFollower = author.statusesCount / Math.max(1, author.followersCount);
+    if (postsPerFollower >= 3.0) {
+      reasons.push({
+        code: "HIGH_POST_TO_FOLLOWER_RATIO",
+        label: `High posts/follower ratio (${postsPerFollower.toFixed(1)}x)`,
+        points: 20,
+      });
+    }
+  }
+
+  // 5. Text engagement-bait patterns (cap at 34 pts to avoid runaway stacking)
+  let baitPoints = 0;
+  for (const rule of BAIT_HOOK_PATTERNS) {
+    if (rule.pattern.test(tweet.text) && baitPoints < 34) {
+      const add = Math.min(rule.points, 34 - baitPoints);
+      baitPoints += add;
+      reasons.push({
+        code: "BAIT_TEXT_PATTERN",
+        label: rule.label,
+        points: add,
+      });
+    }
+  }
+
+  // 6. Clip/Video without context (classic TikTok/Shorts movie-recap repost)
+  const trimmedLen = tweet.text.trim().length;
+  if (tweet.hasVideo && trimmedLen > 0 && trimmedLen <= 115 && !tweet.hasExternalLink) {
+    const hasBaitOrBlue = baitPoints > 0 || author.isBlueVerified;
+    if (hasBaitOrBlue) {
+      reasons.push({
+        code: "SHORT_CLIP_HOOK",
+        label: "Short hook caption + video clip without source",
+        points: 12,
+      });
+    }
+  }
+
+  // 7. Generic aggregator / viral farm bio
+  if (author.bio && FARM_BIO_PATTERNS.test(author.bio)) {
+    reasons.push({
+      code: "FARM_BIO_SIGNAL",
+      label: "Viral/aggregator niche bio",
+      points: 12,
+    });
+  }
+
+  // 8. Viral views mismatch (huge views on low-follower non-followed Blue account)
+  if (
+    author.isBlueVerified &&
+    !author.isFollowing &&
+    tweet.viewsCount !== null &&
+    author.followersCount !== null &&
+    author.followersCount > 0 &&
+    tweet.viewsCount >= 50_000 &&
+    tweet.viewsCount / author.followersCount >= 15
+  ) {
+    reasons.push({
+      code: "VIRAL_FARM_REACH",
+      label: "Outsized viral reach vs. follower count",
+      points: 8,
+    });
+  }
+
+  const rawScore = reasons.reduce((sum, r) => sum + r.points, 0);
+  const score = Math.max(0, Math.min(100, rawScore));
+
+  let verdict: ScoreResult["verdict"] = "clean";
+  if (score >= settings.slopThreshold) {
+    verdict = "slop";
+  } else if (score >= settings.grayZoneMin) {
+    verdict = "gray_zone";
+  }
+
+  return {
+    score,
+    verdict,
+    reasons,
+    classifiedBy: "heuristic",
+  };
+}
+
+export function computeAccountAgeDays(createdAt: string | null, now: Date): number | null {
+  if (!createdAt) return null;
+  const parsed = Date.parse(createdAt);
+  if (Number.isNaN(parsed)) return null;
+  const diffMs = now.getTime() - parsed;
+  if (diffMs < 0) return 1;
+  return Math.max(1, diffMs / (1000 * 60 * 60 * 24));
+}
+
+export function formatReasonsSummary(result: ScoreResult, maxItems = 3): string {
+  if (result.aiSummary) return result.aiSummary;
+  if (!result.reasons.length) return "Clean signal";
+  return [...result.reasons]
+    .sort((a, b) => b.points - a.points)
+    .slice(0, maxItems)
+    .map((r) => r.label)
+    .join(" · ");
+}

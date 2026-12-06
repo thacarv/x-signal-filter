@@ -1,0 +1,31 @@
+{
+  "name": "x-signal-filter",
+  "version": "1.0.0",
+  "description": "3-Layer Hybrid AI & Heuristic Chrome Extension (Manifest V3) that filters engagement-farming and AI-slop posts from X (Twitter) feeds with zero extra X API requests.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "chrome-extension",
+    "manifest-v3",
+    "ai-engineering",
+    "twitter",
+    "x",
+    "anti-slop",
+    "heuristics",
+    "ollama",
+    "byok",
+    "typescript"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}

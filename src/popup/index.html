@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>X Signal Filter</title>
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div>
+        <h1>🛡️ X Signal Filter</h1>
+        <p class="subtitle">3-Layer Anti-Slop &amp; Engagement Farm Shield</p>
+      </div>
+      <label class="switch" title="Ativar ou pausar filtro">
+        <input type="checkbox" id="enabled" />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="stats-grid">
+      <div class="stat-card">
+        <span class="stat-value" id="statScanned">0</span>
+        <span class="stat-label">Analisados</span>
+      </div>
+      <div class="stat-card accent">
+        <span class="stat-value" id="statHeuristic">0</span>
+        <span class="stat-label">Filtrados (L2)</span>
+      </div>
+      <div class="stat-card ai">
+        <span class="stat-value" id="statAiFiltered">0</span>
+        <span class="stat-label">Filtrados (IA)</span>
+      </div>
+      <div class="stat-card ok">
+        <span class="stat-value" id="statAiCleared">0</span>
+        <span class="stat-label">Liberados (IA)</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Modo de Exibição</h2>
+        <button id="resetStatsBtn" class="link-btn" type="button">Zerar stats</button>
+      </div>
+      <div class="segmented" role="radiogroup">
+        <label class="seg-option">
+          <input type="radio" name="displayMode" value="collapse" />
+          <span>Colapsar (barrinha + motivo)</span>
+        </label>
+        <label class="seg-option">
+          <input type="radio" name="displayMode" value="hide" />
+          <span>Esconder totalmente</span>
+        </label>
+      </div>
+
+      <div class="field">
+        <div class="field-row">
+          <label for="slopThreshold">Sensibilidade (limiar de bloqueio)</label>
+          <strong id="thresholdValue">65 / 100</strong>
+        </div>
+        <input type="range" id="slopThreshold" min="40" max="90" step="5" />
+        <small class="hint">Menor = mais rigoroso · Maior = só casos extremos</small>
+      </div>
+
+      <label class="check-row">
+        <input type="checkbox" id="protectFollowed" />
+        <span>Sempre proteger contas que eu sigo</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="showDebugBadges" />
+        <span>Mostrar score (debug) em todos os posts</span>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>Camada 3 — IA na Zona Cinzenta (Opcional)</h2>
+      <p class="hint">
+        Camadas 1 e 2 já funcionam sem API. Ative a Camada 3 para decidir casos duvidosos (score 35–64).
+      </p>
+
+      <div class="field">
+        <label for="aiProvider">Provedor de IA</label>
+        <select id="aiProvider">
+          <option value="none">Desligada (Zero-Config — Somente Heurísticas)</option>
+          <option value="openai_compatible">BYOK — API OpenAI / Groq / Gemini / OpenRouter</option>
+          <option value="ollama">Ollama Local / Self-Hosted</option>
+        </select>
+      </div>
+
+      <div id="byokFields" class="provider-box hidden">
+        <div class="presets">
+          <button type="button" class="preset-btn" data-preset="groq">Groq (Grátis)</button>
+          <button type="button" class="preset-btn" data-preset="openai">OpenAI</button>
+          <button type="button" class="preset-btn" data-preset="gemini">Gemini</button>
+          <button type="button" class="preset-btn" data-preset="openrouter">OpenRouter</button>
+        </div>
+        <div class="field">
+          <label for="byokBaseUrl">Base URL (OpenAI-compatible)</label>
+          <input type="url" id="byokBaseUrl" placeholder="https://api.groq.com/openai/v1" />
+        </div>
+        <div class="field">
+          <label for="byokModel">Modelo</label>
+          <input type="text" id="byokModel" placeholder="llama-3.1-8b-instant" />
+        </div>
+        <div class="field">
+          <label for="byokApiKey">API Key (salva só no seu navegador)</label>
+          <input type="password" id="byokApiKey" placeholder="gsk_... / sk-..." />
+        </div>
+      </div>
+
+      <div id="ollamaFields" class="provider-box hidden">
+        <div class="field">
+          <label for="ollamaBaseUrl">URL do Ollama</label>
+          <input type="url" id="ollamaBaseUrl" placeholder="http://localhost:11434" />
+        </div>
+        <div class="field">
+          <label for="ollamaModel">Modelo</label>
+          <input type="text" id="ollamaModel" placeholder="qwen2.5:7b" />
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="saveBtn" class="btn-primary" type="button">Salvar Configurações</button>
+        <button id="testAiBtn" class="btn-secondary" type="button">Testar IA</button>
+      </div>
+      <div id="statusMsg" class="status"></div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Contas Marcadas (<span id="overrideCount">0</span>)</h2>
+        <button id="clearOverridesBtn" class="link-btn" type="button">Limpar lista</button>
+      </div>
+      <div id="overrideList" class="override-list"></div>
+    </section>
+
+    <script type="module" src="./popup.ts"></script>
+  </body>
+</html>
