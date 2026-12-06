@@ -13,11 +13,13 @@ import { extractFallbackFromArticle, extractTweetIdFromArticle } from "./domFall
 import { applyDecisionToArticle, clearDecisionFromArticle } from "./ui";
 
 const GRAPHQL_CHANNEL = "X_SIGNAL_FILTER_GRAPHQL";
+const READY_CHANNEL = "X_SIGNAL_FILTER_READY";
 const AI_BATCH_DEBOUNCE_MS = 650;
 const AI_BATCH_MAX_SIZE = 6;
 
 let settings: FilterSettings = { ...DEFAULT_SETTINGS };
 let overrides: Record<string, HandleOverride> = {};
+let isInitialized = false;
 
 // Passive metadata cache built from X's own GraphQL payloads
 const tweetSignals = new Map<string, TweetSignal>();
@@ -30,21 +32,27 @@ const pendingAIQueue = new Map<string, TweetSignal>();
 const inFlightAIIds = new Set<string>();
 let aiBatchTimer: number | null = null;
 
+// Attach GraphQL listener synchronously BEFORE async storage load so no early messages are missed
+window.addEventListener("message", (event: MessageEvent) => {
+  if (event.origin !== window.location.origin) return;
+  const data = event.data as { channel?: string; tweets?: TweetSignal[] } | null;
+  if (!data || data.channel !== GRAPHQL_CHANNEL || !Array.isArray(data.tweets)) return;
+
+  for (const tweet of data.tweets) {
+    tweetSignals.set(tweet.tweetId, tweet);
+    authorCache.set(tweet.author.handle, tweet.author);
+  }
+  if (isInitialized) {
+    scanVisibleArticles();
+  }
+});
+
 async function init(): Promise<void> {
   [settings, overrides] = await Promise.all([loadSettings(), loadOverrides()]);
+  isInitialized = true;
 
-  // Listen to passive GraphQL payloads from interceptor.ts (MAIN world)
-  window.addEventListener("message", (event: MessageEvent) => {
-    if (event.origin !== window.location.origin) return;
-    const data = event.data as { channel?: string; tweets?: TweetSignal[] } | null;
-    if (!data || data.channel !== GRAPHQL_CHANNEL || !Array.isArray(data.tweets)) return;
-
-    for (const tweet of data.tweets) {
-      tweetSignals.set(tweet.tweetId, tweet);
-      authorCache.set(tweet.author.handle, tweet.author);
-    }
-    scanVisibleArticles();
-  });
+  // Ask interceptor.ts (MAIN world) to replay any payloads captured during document_start
+  window.postMessage({ channel: READY_CHANNEL }, window.location.origin);
 
   // React instantly when user changes settings or overrides in popup
   chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -107,12 +115,19 @@ function processArticle(article: HTMLElement, force = false): void {
   const tweetId = extractTweetIdFromArticle(article);
   if (!tweetId) return;
 
-  // Prefer rich GraphQL signal; fall back to DOM extraction
+  // Prefer rich GraphQL signal; if only DOM fallback existed earlier, enrich from authorCache when available
   let signal = tweetSignals.get(tweetId);
   if (!signal) {
     const domSignal = extractFallbackFromArticle(article, authorCache);
     if (!domSignal) return;
     signal = domSignal;
+    tweetSignals.set(tweetId, signal);
+  } else if (signal.source === "dom" && authorCache.has(signal.author.handle)) {
+    signal = {
+      ...signal,
+      author: authorCache.get(signal.author.handle)!,
+      source: "graphql",
+    };
     tweetSignals.set(tweetId, signal);
   }
 

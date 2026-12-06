@@ -155,17 +155,39 @@ export function evaluateTweetHeuristic(
     }
   }
 
-  // 6. Clip/Video without context (classic TikTok/Shorts movie-recap repost)
-  const trimmedLen = tweet.text.trim().length;
-  if (tweet.hasVideo && trimmedLen > 0 && trimmedLen <= 115 && !tweet.hasExternalLink) {
+  // 6. Clip/Video without context (classic TikTok/Shorts movie-recap or generic quote repost)
+  const trimmedText = tweet.text.trim();
+  const wordCount = countWords(trimmedText);
+  if (tweet.hasVideo && wordCount > 0 && !tweet.hasExternalLink) {
     const hasBaitOrBlue = baitPoints > 0 || author.isBlueVerified;
-    if (hasBaitOrBlue) {
+    if (wordCount <= 7 && hasBaitOrBlue) {
+      reasons.push({
+        code: "ULTRA_SHORT_VIDEO_HOOK",
+        label: `Brief video caption (${wordCount} words, no source)`,
+        points: 18,
+      });
+    } else if (trimmedText.length <= 115 && hasBaitOrBlue) {
       reasons.push({
         code: "SHORT_CLIP_HOOK",
         label: "Short hook caption + video clip without source",
         points: 12,
       });
     }
+  }
+
+  // 6b. Small unfollowed Blue account posting video clips (high-frequency monetization farm profile)
+  if (
+    author.isBlueVerified &&
+    !author.isFollowing &&
+    tweet.hasVideo &&
+    author.followersCount !== null &&
+    author.followersCount < 25_000
+  ) {
+    reasons.push({
+      code: "SMALL_BLUE_VIDEO_FARM",
+      label: `Small Blue account (${Math.round(author.followersCount / 100) / 10}k followers) posting clip`,
+      points: 16,
+    });
   }
 
   // 7. Generic aggregator / viral farm bio
@@ -184,14 +206,42 @@ export function evaluateTweetHeuristic(
     tweet.viewsCount !== null &&
     author.followersCount !== null &&
     author.followersCount > 0 &&
-    tweet.viewsCount >= 50_000 &&
-    tweet.viewsCount / author.followersCount >= 15
+    tweet.viewsCount >= 50_000
   ) {
-    reasons.push({
-      code: "VIRAL_FARM_REACH",
-      label: "Outsized viral reach vs. follower count",
-      points: 8,
-    });
+    const viewsPerFollower = tweet.viewsCount / author.followersCount;
+    if (author.followersCount < 25_000 && viewsPerFollower >= 10) {
+      reasons.push({
+        code: "VIRAL_FARM_REACH",
+        label: `Outsized viral reach (${Math.round(viewsPerFollower)}x followers)`,
+        points: 14,
+      });
+    } else if (viewsPerFollower >= 15) {
+      reasons.push({
+        code: "VIRAL_FARM_REACH",
+        label: "Outsized viral reach vs. follower count",
+        points: 8,
+      });
+    }
+  }
+
+  // 9. Established audience credibility damping (large news/media outlets & creators)
+  if (author.followersCount !== null) {
+    if (author.followersCount >= 200_000) {
+      reasons.push({
+        code: "ESTABLISHED_AUDIENCE",
+        label: "Large established outlet/account (200k+ followers)",
+        points: -22,
+      });
+    } else if (
+      author.followersCount >= 50_000 &&
+      (author.statusesCount === null || author.statusesCount / author.followersCount < 1.5)
+    ) {
+      reasons.push({
+        code: "ESTABLISHED_AUDIENCE",
+        label: "Established organic audience (50k+ followers)",
+        points: -12,
+      });
+    }
   }
 
   const rawScore = reasons.reduce((sum, r) => sum + r.points, 0);
@@ -221,11 +271,20 @@ export function computeAccountAgeDays(createdAt: string | null, now: Date): numb
   return Math.max(1, diffMs / (1000 * 60 * 60 * 24));
 }
 
+export function countWords(text: string): number {
+  const cleaned = text.replace(/[^\p{L}\p{N}\s']/gu, " ").trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
 export function formatReasonsSummary(result: ScoreResult, maxItems = 3): string {
   if (result.aiSummary) return result.aiSummary;
   if (!result.reasons.length) return "Clean signal";
-  return [...result.reasons]
-    .sort((a, b) => b.points - a.points)
+  const positives = result.reasons.filter((r) => r.points > 0);
+  const pool =
+    result.verdict === "clean" || positives.length === 0 ? result.reasons : positives;
+  return [...pool]
+    .sort((a, b) => Math.abs(b.points) - Math.abs(a.points))
     .slice(0, maxItems)
     .map((r) => r.label)
     .join(" · ");

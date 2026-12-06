@@ -1,6 +1,10 @@
 import { extractTweetsFromGraphQL } from "../core/graphqlParser";
+import type { TweetSignal } from "../core/types";
 
 const CHANNEL = "X_SIGNAL_FILTER_GRAPHQL";
+const READY_CHANNEL = "X_SIGNAL_FILTER_READY";
+const MAX_BUFFER_SIZE = 300;
+
 const TARGET_ENDPOINTS = [
   "HomeTimeline",
   "HomeLatestTimeline",
@@ -8,29 +12,60 @@ const TARGET_ENDPOINTS = [
   "SearchTimeline",
   "UserTweets",
   "ListLatestTweetsTimeline",
+  "Bookmark",
 ];
 
+// Keeps initial GraphQL payloads captured at document_start until the ISOLATED content script is ready
+const bufferedTweets = new Map<string, TweetSignal>();
+
 function isTargetGraphQLUrl(url: string): boolean {
-  if (!url.includes("/i/api/graphql/")) return false;
-  return TARGET_ENDPOINTS.some((name) => url.includes(`/${name}`));
+  if (!url.includes("/graphql/")) return false;
+  return TARGET_ENDPOINTS.some((name) => url.includes(`/${name}`) || url.includes(name));
+}
+
+function postTweets(tweets: TweetSignal[]): void {
+  if (tweets.length === 0) return;
+  window.postMessage(
+    {
+      channel: CHANNEL,
+      tweets,
+    },
+    window.location.origin
+  );
 }
 
 function emitSignalsFromJson(jsonData: unknown): void {
   try {
     const tweets = extractTweetsFromGraphQL(jsonData);
     if (tweets.length > 0) {
-      window.postMessage(
-        {
-          channel: CHANNEL,
-          tweets,
-        },
-        window.location.origin
-      );
+      for (const t of tweets) {
+        bufferedTweets.set(t.tweetId, t);
+      }
+      // Trim oldest entries if buffer grows beyond cap
+      if (bufferedTweets.size > MAX_BUFFER_SIZE) {
+        const overflow = bufferedTweets.size - MAX_BUFFER_SIZE;
+        let removed = 0;
+        for (const key of bufferedTweets.keys()) {
+          bufferedTweets.delete(key);
+          removed++;
+          if (removed >= overflow) break;
+        }
+      }
+      postTweets(tweets);
     }
   } catch {
     // Never disrupt X's own runtime
   }
 }
+
+// Replay buffered tweets when content.ts announces it has attached its listener
+window.addEventListener("message", (event: MessageEvent) => {
+  if (event.origin !== window.location.origin) return;
+  const data = event.data as { channel?: string } | null;
+  if (data?.channel === READY_CHANNEL && bufferedTweets.size > 0) {
+    postTweets(Array.from(bufferedTweets.values()));
+  }
+});
 
 // 1. Passive fetch tap (MAIN world, document_start — zero extra requests)
 const originalFetch = window.fetch.bind(window);

@@ -227,4 +227,77 @@ describe("Layer 2 Heuristic Engine", () => {
     expect(res.verdict).toBe("slop");
     expect(res.score).toBeGreaterThanOrEqual(80);
   });
+
+  it("flags small Blue video-clip farm with <=7 word quote (SkyLe / 9k followers pattern)", () => {
+    const smallClipFarm: TweetSignal = {
+      tweetId: "2129990001",
+      text: "Villains aren't born, they are created .",
+      author: {
+        handle: "hotmealdmai",
+        displayName: "SkyLe...",
+        isBlueVerified: true,
+        isFollowing: false,
+        followersCount: 9000,
+        followingCount: 1200,
+        statusesCount: 8500,
+        createdAt: "Mon Jun 01 00:00:00 +0000 2025",
+        bio: "",
+      },
+      hasVideo: true,
+      hasImage: false,
+      hasExternalLink: false,
+      isReply: false,
+      isRetweet: false,
+      viewsCount: 140000,
+      likesCount: 2100,
+      repliesCount: 18,
+      source: "graphql",
+    };
+
+    const res = evaluateTweetHeuristic(smallClipFarm, {
+      settings: DEFAULT_SETTINGS,
+      now: FIXED_NOW,
+    });
+
+    expect(res.verdict).toBe("slop");
+    expect(res.score).toBeGreaterThanOrEqual(DEFAULT_SETTINGS.slopThreshold);
+    expect(res.reasons.some((r) => r.code === "ULTRA_SHORT_VIDEO_HOOK")).toBe(true);
+    expect(res.reasons.some((r) => r.code === "SMALL_BLUE_VIDEO_FARM")).toBe(true);
+  });
+
+  it("keeps large established news outlets clean despite video clips (CHOQUEI pattern)", () => {
+    const largeNewsOutlet: TweetSignal = {
+      tweetId: "2129990002",
+      text: "🚨VEJA: Jogador rouba o banco no GTA 6, mas se esconde no banheiro para não ser capturado.",
+      author: {
+        handle: "choquei",
+        displayName: "CHOQUEI",
+        isBlueVerified: true,
+        isFollowing: false,
+        followersCount: 6_500_000,
+        followingCount: 400,
+        statusesCount: 95_000,
+        createdAt: "Fri Jan 01 00:00:00 +0000 2016",
+        bio: "Notícias e entretenimento em tempo real.",
+      },
+      hasVideo: true,
+      hasImage: false,
+      hasExternalLink: false,
+      isReply: false,
+      isRetweet: false,
+      viewsCount: 1_000_000,
+      likesCount: 10_000,
+      repliesCount: 19,
+      source: "graphql",
+    };
+
+    const res = evaluateTweetHeuristic(largeNewsOutlet, {
+      settings: DEFAULT_SETTINGS,
+      now: FIXED_NOW,
+    });
+
+    expect(res.verdict).toBe("clean");
+    expect(res.score).toBeLessThan(DEFAULT_SETTINGS.grayZoneMin);
+    expect(res.reasons.some((r) => r.code === "ESTABLISHED_AUDIENCE")).toBe(true);
+  });
 });

@@ -25,18 +25,32 @@ export function applyDecisionToArticle(
 
   // Clean previous visual artifacts before re-rendering
   cell.querySelector(`:scope > .${BANNER_CLASS}`)?.remove();
+  cell.querySelector(`:scope > .${DEBUG_CLASS}`)?.remove();
   article.querySelector(`:scope > .${DEBUG_CLASS}`)?.remove();
   article.removeAttribute(HIDDEN_ATTR);
   cell.style.display = "";
   article.style.display = "";
 
-  // Optional debug pill on all tweets (great for tuning & portfolio demos)
-  if (showDebugBadges) {
+  // Optional debug bar rendered cleanly ABOVE <article> inside cellInnerDiv
+  // (never inside <article>, because X styles <article> as a horizontal flex row)
+  if (showDebugBadges && !(result.verdict === "slop" && displayMode === "hide")) {
     const pill = document.createElement("div");
     pill.className = `${DEBUG_CLASS} xsf-debug-${result.verdict}`;
-    const tag = result.classifiedBy === "ai" ? "AI" : result.classifiedBy === "override" ? "USER" : "L2";
-    pill.textContent = `SignalFilter [${tag}] ${result.score}/100 · ${result.verdict}`;
-    article.prepend(pill);
+    const srcTag = tweet.source === "graphql" ? "GQL" : "DOM";
+    const layerTag =
+      result.classifiedBy === "ai"
+        ? "AI"
+        : result.classifiedBy === "override"
+          ? "USER"
+          : `L2·${srcTag}`;
+    const followersTag =
+      tweet.author.followersCount !== null
+        ? ` · ${formatCompactCount(tweet.author.followersCount)} seg`
+        : "";
+    const reasonSummary = formatReasonsSummary(result, 2);
+    pill.textContent = `SignalFilter [${layerTag}] ${result.score}/100 · ${result.verdict}${followersTag} · ${reasonSummary}`;
+    pill.title = result.reasons.map((r) => `${r.label} (${r.points >= 0 ? "+" : ""}${r.points})`).join("\n");
+    cell.prepend(pill);
   }
 
   if (result.verdict !== "slop") {
@@ -79,11 +93,18 @@ export function applyDecisionToArticle(
 export function clearDecisionFromArticle(article: HTMLElement): void {
   const cell = (article.closest('[data-testid="cellInnerDiv"]') as HTMLElement | null) ?? article;
   cell.querySelector(`:scope > .${BANNER_CLASS}`)?.remove();
+  cell.querySelector(`:scope > .${DEBUG_CLASS}`)?.remove();
   article.querySelector(`:scope > .${DEBUG_CLASS}`)?.remove();
   article.removeAttribute(HIDDEN_ATTR);
   article.removeAttribute(REVEALED_ATTR);
   cell.style.display = "";
   article.style.display = "";
+}
+
+function formatCompactCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
 }
 
 function createCollapsedBanner(
